@@ -1,0 +1,62 @@
+diff --git a/source/application.cpp b/source/application.cpp
+index bb453bd..574f716 100644
+--- a/source/application.cpp
++++ b/source/application.cpp
+@@ -25,6 +25,7 @@
+ #include "preferences.h"
+ #include "result_window.h"
+ #include "minimap_window.h"
++#include "iominimap.h"
+ #include "about_window.h"
+ #include "main_menubar.h"
+ #include "updater.h"
+@@ -118,6 +119,10 @@ bool Application::OnInit() {
+ 	g_settings.load();
+ 	g_gui.LoadHotkeys();
+ 	ClientAssets::load();
++	wxString zealotClientAssets;
++	if (wxGetEnv("ZEALOT_CLIENT_DATA", &zealotClientAssets) && !zealotClientAssets.empty()) {
++		ClientAssets::setPath(zealotClientAssets);
++	}
+ 
+ #ifdef _USE_PROCESS_COM
+ 	m_single_instance_checker = newd wxSingleInstanceChecker; // Instance checker has to stay alive throughout the applications lifetime
+@@ -284,7 +289,23 @@ void Application::OnEventLoopEnter(wxEventLoopBase* loop) {
+ 
+ 	// Open a map.
+ 	if (m_file_to_open != wxEmptyString) {
+-		g_gui.LoadMap(FileName(m_file_to_open));
++		const bool loaded = g_gui.LoadMap(FileName(m_file_to_open));
++		// Optional automation mode for exporting an OTMM using the same map and
++		// item definitions as the interactive editor. The wrapper supplies an
++		// absolute destination and verifies the resulting file and source hash.
++		wxString output;
++		if (wxGetEnv("ZEALOT_OTMM_OUTPUT", &output)) {
++			const wxFileName destination(output);
++			bool exported = false;
++			if (loaded && g_gui.GetCurrentEditor() && g_gui.GetCurrentEditor()->getMap().hasFile()
++				&& g_gui.GetCurrentEditor()->getMap().size() > 0 && destination.GetExt().Lower() == "otmm") {
++				IOMinimap exporter(g_gui.GetCurrentEditor(), MinimapExportFormat::Otmm,
++					MinimapExportMode::AllFloors, false);
++				exported = exporter.saveMinimap(destination.GetPath().ToStdString(),
++					destination.GetName().ToStdString());
++			}
++			std::exit(exported ? EXIT_SUCCESS : EXIT_FAILURE);
++		}
+ 	} else if (!g_gui.IsWelcomeDialogShown() && g_gui.NewMap()) { // Open a new empty map
+ 		// You generally don't want to save this map...
+ 		g_gui.GetCurrentEditor()->clearChanges();
+diff --git a/source/common_windows.cpp b/source/common_windows.cpp
+index a8ef002..5b81a0c 100644
+--- a/source/common_windows.cpp
++++ b/source/common_windows.cpp
+@@ -595,8 +595,7 @@ ExportMiniMapWindow::ExportMiniMapWindow(wxWindow* parent, Editor &editor) :
+ 	tmpsizer->Add(newd wxButton(this, wxID_CANCEL, "Cancel"), wxSizerFlags(1).Center());
+ 	sizer->Add(tmpsizer, 0, wxCENTER, 10);
+ 
+-	SetSizer(sizer);
+-	Layout();
++	SetSizerAndFit(sizer);
+ 	Centre(wxBOTH);
+ 	CheckValues();
+ }

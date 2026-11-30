@@ -1,0 +1,99 @@
+name: Validate versioned world map and minimap
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * *'
+  pull_request:
+    paths:
+      - '.github/workflows/map-pipeline.yml'
+      - 'tools/map_pipeline/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/map-pipeline.yml'
+      - 'tools/map_pipeline/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: map-pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-map:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      ZEALOT_CLIENT_DATA: ${{ github.workspace }}/tibia
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout the map editor
+        uses: actions/checkout@v4
+        with:
+          repository: opentibiabr/remeres-map-editor
+          ref: d78a2546c7211ba0de2fa563b3f0484916ebf747
+          path: rme
+      - name: Checkout matching client assets
+        uses: actions/checkout@v4
+        with:
+          repository: Zealot-Server/tibia-client
+          ref: b34e9fbb4f9cb13e051ba57aae75e4427344182e
+          path: tibia
+          sparse-checkout: |
+            assets
+            package.json
+      - name: Checkout map supporting files
+        uses: actions/checkout@v4
+        with:
+          repository: Zealot-Server/canary
+          ref: main
+          path: canary
+          sparse-checkout: data-otservbr-global/world
+      - name: Install build and display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf autoconf-archive automake bison ccache gcc-14 g++-14 \
+            libasound2-dev libdbus-1-dev libegl1-mesa-dev libgl1-mesa-dev libglu1-mesa-dev \
+            libgtk-3-dev libibus-1.0-dev libltdl-dev libtool libwayland-dev libx11-dev \
+            libxext-dev libxft-dev libxi-dev libxkbcommon-dev libxmu-dev libxrandr-dev \
+            libxrender-dev libxtst-dev libxxf86vm-dev linux-libc-dev mesa-common-dev \
+            ninja-build pkg-config python3-venv xvfb xauth
+          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 100 --slave /usr/bin/g++ g++ /usr/bin/g++-14
+      - name: Set up vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: ${{ github.workspace }}/vcpkg
+          vcpkgGitCommitId: 56bb2411609227288b70117ead2c47585ba07713
+      - name: Build the editor with the export and button fixes
+        run: |
+          git -C rme apply "$GITHUB_WORKSPACE/tools/map_pipeline/rme-export.patch"
+          cmake --preset linux-release -S rme -DTOGGLE_BIN_FOLDER=ON -DOPTIONS_ENABLE_IPO=OFF
+          cmake --build rme/build/linux-release --parallel 2
+      - name: Download the published map
+        run: |
+          set -euo pipefail
+          map_tag=$(gh release view --repo Zealot-Server/canary --json tagName --jq .tagName)
+          test -n "$map_tag"
+          gh release download "$map_tag" --repo Zealot-Server/canary --pattern otservbr.otbm \
+            --dir canary/data-otservbr-global/world --clobber
+          echo "MAP_VERSION=$map_tag" >> "$GITHUB_ENV"
+      - name: Export and verify the versioned pair
+        run: |
+          set -euo pipefail
+          rme_dir="$GITHUB_WORKSPACE/rme/build/linux-release/bin"
+          touch "$rme_dir/rme.cfg"
+          xvfb-run -a python3 tools/map_pipeline/map_pipeline.py \
+            --editor "$rme_dir/canary-map-editor" --editor-dir "$rme_dir" \
+            --map "$GITHUB_WORKSPACE/canary/data-otservbr-global/world/otservbr.otbm" \
+            --output "$GITHUB_WORKSPACE/map-bundle" --version "$MAP_VERSION"
+          python3 tools/map_pipeline/verify_map_bundle.py map-bundle --version "$MAP_VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zealot-map-${{ env.MAP_VERSION }}-${{ github.run_id }}
+          path: map-bundle/
+          if-no-files-found: error
+          retention-days: 30
