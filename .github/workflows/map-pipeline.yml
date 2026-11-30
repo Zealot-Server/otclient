@@ -31,6 +31,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      - name: Test minimap validation
+        run: python3 -m unittest discover -s tools/map_pipeline -p 'test_*.py'
       - name: Checkout the map editor
         uses: actions/checkout@v4
         with:
