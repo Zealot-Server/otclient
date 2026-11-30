@@ -531,6 +531,22 @@ jobs:
           name: windows-104-live-update-${{ github.run_id }}
           path: legacy-update-e2e/*.log
           if-no-files-found: ignore
+      - name: Diagnose the 1.0.4 installer using a local download
+        if: always()
+        shell: bash
+        run: |
+          python tools/e2e/test_desktop_update.py --platform windows \
+            --old-archive old-package/zealot-client-1.0.4-windows-x86_64.zip \
+            --new-archive new-package/zealot-client-1.0.8-windows-x86_64.zip \
+            --new-version 1.0.8 --windows-use-published-baseline \
+            --windows-opengl-dir 'C:\msys64\ucrt64\bin' --work legacy-control-e2e
+      - name: Save installer diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-104-control-${{ github.run_id }}
+          path: legacy-control-e2e/*.log
+          if-no-files-found: ignore
 
   updater-e2e:
     name: Updater E2E - ${{ matrix.name }}

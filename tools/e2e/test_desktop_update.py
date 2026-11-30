@@ -366,6 +366,7 @@ def main() -> None:
     parser.add_argument("--new-version", required=True)
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--windows-opengl-dir", type=Path)
+    parser.add_argument("--windows-use-published-baseline", action="store_true")
     args = parser.parse_args()
 
     work = args.work.resolve()
@@ -374,7 +375,8 @@ def main() -> None:
     # migration to 1.0.5. Exercise the candidate's real updater in Windows
     # instead, with a synthetic higher metadata version and distinct package
     # contents. The separate release smoke covers the published 1.0.4 binary.
-    baseline_archive = args.new_archive if args.platform == "windows" else args.old_archive
+    baseline_archive = (args.new_archive if args.platform == "windows" and not args.windows_use_published_baseline
+                        else args.old_archive)
     target = extract(baseline_archive.resolve(), work / "installed", args.platform)
     candidate = extract(args.new_archive.resolve(), work / "candidate", args.platform)
     public_candidate = extract(args.new_archive.resolve(), work / "public-candidate", args.platform)
@@ -408,7 +410,7 @@ def main() -> None:
     package_url = ("https://github.com/Zealot-Server/otclient/releases/download/"
                    f"v{args.new_version}/{args.new_archive.name}")
     offered_version = args.new_version
-    if args.platform == "windows":
+    if args.platform == "windows" and not args.windows_use_published_baseline:
         major, minor, patch = (int(part) for part in args.new_version.split("."))
         offered_version = f"{major}.{minor}.{patch + 1}"
     inject_update_flow(target, args.platform, package_url,
