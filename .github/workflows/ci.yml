@@ -531,7 +531,7 @@ jobs:
             platform: macos
             pattern: '*-macos-x86_64.zip'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 18
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
