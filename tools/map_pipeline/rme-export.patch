@@ -60,3 +60,86 @@ index a8ef002..5b81a0c 100644
  	Centre(wxBOTH);
  	CheckValues();
  }
+diff --git a/source/editor.cpp b/source/editor.cpp
+index fea54c2..9bf18dd 100644
+--- a/source/editor.cpp
++++ b/source/editor.cpp
+@@ -112,9 +112,14 @@ Editor::Editor(CopyBuffer &copybuffer, const FileName &fn) :
+ 	bool success = true;
+ 	wxString error;
+ 	wxArrayString warnings;
++	wxString automatedOutput;
++	const bool automatedExport = wxGetEnv("ZEALOT_OTMM_OUTPUT", &automatedOutput);
+ 
+ 	success = g_gui.loadMapWindow(error, warnings);
+ 	if (!success) {
++		if (automatedExport) {
++			throw std::runtime_error("Failed to load client assets for minimap export");
++		}
+ 		g_gui.PopupDialog("Error", error, wxOK);
+ 		auto clientDirectory = ClientAssets::getPath().ToStdString() + "/";
+ 		if (!wxDirExists(wxString(clientDirectory))) {
+@@ -123,7 +128,7 @@ Editor::Editor(CopyBuffer &copybuffer, const FileName &fn) :
+ 			dialog.ShowModal();
+ 			dialog.Destroy();
+ 		}
+-	} else {
++	} else if (!automatedExport) {
+ 		g_gui.ListDialog("Warnings", warnings);
+ 	}
+ 
+diff --git a/source/gui.cpp b/source/gui.cpp
+index 04ce57f..d7fd251 100644
+--- a/source/gui.cpp
++++ b/source/gui.cpp
+@@ -49,10 +49,6 @@
+ #include "live_tab.h"
+ #include "live_server.h"
+ 
+-#ifdef __WXOSX__
+-	#include <AGL/agl.h>
+-#endif
+-
+ #include <appearances.pb.h>
+ 
+ namespace InternalGUI {
+@@ -561,6 +557,8 @@ void GUI::SaveMapAs() {
+ 
+ bool GUI::LoadMap(const FileName &fileName) {
+ 	rme::bindPooledObjectOwnerThread();
++	wxString automatedOutput;
++	const bool automatedExport = wxGetEnv("ZEALOT_OTMM_OUTPUT", &automatedOutput);
+ 
+ 	FinishWelcomeDialog();
+ 
+@@ -575,7 +573,9 @@ bool GUI::LoadMap(const FileName &fileName) {
+ 		editor = newd Editor(copybuffer, fileName);
+ 	} catch (std::runtime_error &e) {
+ 		rme::dumpPooledObjectStats();
+-		PopupDialog(root, "Error!", wxString(e.what(), wxConvUTF8), wxOK);
++		if (!automatedExport) {
++			PopupDialog(root, "Error!", wxString(e.what(), wxConvUTF8), wxOK);
++		}
+ 		return false;
+ 	}
+ 
+@@ -588,9 +588,17 @@ bool GUI::LoadMap(const FileName &fileName) {
+ 
+ 	mapTab->GetView()->FitToMap();
+ 	UpdateTitle();
+-	ListDialog("Map loader errors", mapTab->GetMap()->getWarnings());
++	if (automatedExport && !mapTab->GetMap()->getWarnings().empty()) {
++		spdlog::error("Map has loading warnings; refusing automated minimap export");
++		return false;
++	}
++	if (!automatedExport) {
++		ListDialog("Map loader errors", mapTab->GetMap()->getWarnings());
++	}
+ 	// Npc and monsters
+-	root->DoQueryImportCreatures();
++	if (!automatedExport) {
++		root->DoQueryImportCreatures();
++	}
+ 
+ 	FitViewToMap(mapTab);
+ 	root->UpdateMenubar();
