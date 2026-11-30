@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Zealot-Server/tibia-client
-          ref: b34e9fbb4f9cb13e051ba57aae75e4427344182e
+          ref: 4afe3a904c2420e6cfa7c9017642425a89aed393
           path: tibia
           sparse-checkout: |
             assets
