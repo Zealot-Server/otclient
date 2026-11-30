@@ -46,11 +46,17 @@ jobs:
           sparse-checkout: |
             assets
             package.json
+      - name: Select the published map version
+        run: |
+          set -euo pipefail
+          map_tag=$(gh release view --repo Zealot-Server/canary --json tagName --jq .tagName)
+          [[ "$map_tag" =~ ^[A-Za-z0-9._-]+$ ]]
+          echo "MAP_VERSION=$map_tag" >> "$GITHUB_ENV"
       - name: Checkout map supporting files
         uses: actions/checkout@v4
         with:
           repository: Zealot-Server/canary
-          ref: main
+          ref: ${{ env.MAP_VERSION }}
           path: canary
           sparse-checkout: data-otservbr-global/world
       - name: Install build and display dependencies
@@ -76,11 +82,13 @@ jobs:
       - name: Download the published map
         run: |
           set -euo pipefail
-          map_tag=$(gh release view --repo Zealot-Server/canary --json tagName --jq .tagName)
-          test -n "$map_tag"
-          gh release download "$map_tag" --repo Zealot-Server/canary --pattern otservbr.otbm \
+          expected=$(gh release view "$MAP_VERSION" --repo Zealot-Server/canary --json assets \
+            --jq '.assets[] | select(.name == "otservbr.otbm") | .digest')
+          [[ "$expected" =~ ^sha256:[a-f0-9]{64}$ ]]
+          gh release download "$MAP_VERSION" --repo Zealot-Server/canary --pattern otservbr.otbm \
             --dir canary/data-otservbr-global/world --clobber
-          echo "MAP_VERSION=$map_tag" >> "$GITHUB_ENV"
+          actual=$(sha256sum canary/data-otservbr-global/world/otservbr.otbm | cut -d ' ' -f1)
+          test "sha256:$actual" = "$expected"
       - name: Export and verify the versioned pair
         run: |
           set -euo pipefail
