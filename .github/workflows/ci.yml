@@ -21,6 +21,11 @@ on:
         required: false
         default: false
         type: boolean
+      updater_108_baseline:
+        description: Test the actual published 1.0.8 updater on all desktop platforms
+        required: false
+        default: false
+        type: boolean
       updater_source_run_id:
         description: CI run containing the four desktop packages
         required: false
@@ -597,13 +602,14 @@ jobs:
           run-id: ${{ inputs.updater_retest_only && inputs.updater_source_run_id || github.run_id }}
           github-token: ${{ github.token }}
 
-      - name: Download published 1.0.4 baseline
+      - name: Download published updater baseline
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir old-package
-          gh release download v1.0.4 --repo Zealot-Server/otclient \
+          baseline='${{ inputs.updater_108_baseline && 'v1.0.8' || 'v1.0.4' }}'
+          gh release download "$baseline" --repo Zealot-Server/otclient \
             --pattern '${{ matrix.pattern }}' --dir old-package
           test -n "$(find old-package -type f -print -quit)"
 
@@ -644,6 +650,9 @@ jobs:
           args=(--platform "${PLATFORM}" --old-archive "${old_archive}" \
             --new-archive "${new_archive}" --new-version "${new_version}" \
             --work client-update-e2e)
+          if [[ '${{ inputs.updater_108_baseline }}' == 'true' ]]; then
+            args+=(--published-108-baseline)
+          fi
           if [[ "${PLATFORM}" == windows ]]; then
             args+=(--windows-opengl-dir "${WINDOWS_OPENGL_DIR}")
             python tools/e2e/test_desktop_update.py "${args[@]}"
