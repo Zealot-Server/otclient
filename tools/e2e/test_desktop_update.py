@@ -128,6 +128,53 @@ function init()
 end
 """
 
+PUBLIC_DOWNLOAD_SCRIPT = """function init()
+  scheduleEvent(function()
+    HTTP.download(__URL__, 'zealot-public-release-e2e', function(path, checksum, err)
+      local result = 'FAIL: download failed'
+      if not err and path then
+        local ok, digest = pcall(g_resources.fileSha256, '/downloads/' .. path)
+        if ok and digest and digest:lower() == __SHA256__ then
+          result = 'PASS'
+        else
+          result = 'FAIL: SHA-256 mismatch'
+        end
+      end
+      g_resources.writeFileContentsToWorkDir('zealot-public-download-result.txt', result)
+      scheduleEvent(g_app.exit, 1000)
+    end, nil, 300)
+  end, 2000)
+end
+"""
+
+
+def test_public_download(package: Path, platform: str, url: str, digest: str, work: Path) -> None:
+    module = runtime_root(package, platform) / 'mods' / 'zealot_public_download_e2e'
+    module.mkdir(parents=True)
+    (module / 'zealot_public_download_e2e.otmod').write_text(
+        PROBE_MODULE.replace('zealot_update_e2e', 'zealot_public_download_e2e')
+        .replace('sandboxed: true', 'sandboxed: false'))
+    (module / 'probe.lua').write_text(PUBLIC_DOWNLOAD_SCRIPT.replace('__URL__', json.dumps(url))
+                                       .replace('__SHA256__', json.dumps(digest)))
+    if platform == 'macos':
+        run('codesign', '--force', '--deep', '--sign', '-', str(package))
+    marker = runtime_root(package, platform) / 'zealot-public-download-result.txt'
+    launcher = package / 'run-zealot-client.sh' if platform == 'linux' else executable(package, platform)
+    with (work / 'public-download.log').open('w') as log:
+        process = subprocess.Popen([str(launcher)], cwd=work if platform == 'macos' else package,
+                                   stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 330
+            while time.monotonic() < deadline and not marker.exists() and process.poll() is None:
+                time.sleep(1)
+            if not marker.exists() or marker.read_text().strip() != 'PASS':
+                raise RuntimeError('Published GitHub release download or checksum failed; see public-download.log')
+            print('PASS: client followed the public GitHub release redirect and verified SHA-256')
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=30)
+
 
 def run(*command: str, **kwargs) -> None:
     subprocess.run(command, check=True, **kwargs)
@@ -319,6 +366,7 @@ def main() -> None:
     parser.add_argument("--new-version", required=True)
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--windows-opengl-dir", type=Path)
+    parser.add_argument("--windows-use-published-baseline", action="store_true")
     args = parser.parse_args()
 
     work = args.work.resolve()
@@ -327,9 +375,11 @@ def main() -> None:
     # migration to 1.0.5. Exercise the candidate's real updater in Windows
     # instead, with a synthetic higher metadata version and distinct package
     # contents. The separate release smoke covers the published 1.0.4 binary.
-    baseline_archive = args.new_archive if args.platform == "windows" else args.old_archive
+    baseline_archive = (args.new_archive if args.platform == "windows" and not args.windows_use_published_baseline
+                        else args.old_archive)
     target = extract(baseline_archive.resolve(), work / "installed", args.platform)
     candidate = extract(args.new_archive.resolve(), work / "candidate", args.platform)
+    public_candidate = extract(args.new_archive.resolve(), work / "public-candidate", args.platform)
     old_runtime = runtime_root(target, args.platform)
     if args.platform == "windows":
         if not args.windows_opengl_dir:
@@ -340,6 +390,19 @@ def main() -> None:
                 raise RuntimeError(f"Missing software OpenGL DLL: {source}")
             shutil.copy2(source, candidate / name)
             shutil.copy2(source, target / name)
+            shutil.copy2(source, public_candidate / name)
+    public_arch = 'macos-arm64' if 'macos-arm64' in args.new_archive.name else (
+        'macos-x86_64' if args.platform == 'macos' else args.platform + '-x86_64')
+    public_hashes = {
+        'linux-x86_64': 'ce2bbb5035a838401759ef6feb8728b8f93b63963cc26675b3ffde361c36b78d',
+        'windows-x86_64': '313dc707e426777baf3ceb93f0da27df92f1f544655bd8f916aba68e69ce944b',
+        'macos-arm64': '4278def0a4c5854413d1f8e529450bbb4d540ca8a0394bf880008a37c739956a',
+        'macos-x86_64': 'a222f137d86db1ded2d41fda57cc816a9a700d7ae422c6af784f1b21055ea625',
+    }
+    extension = 'tar.gz' if args.platform == 'linux' else 'zip'
+    public_url = ('https://github.com/Zealot-Server/otclient/releases/download/v1.0.8/'
+                  f'zealot-client-1.0.8-{public_arch}.{extension}')
+    test_public_download(public_candidate, args.platform, public_url, public_hashes[public_arch], work)
     inject_probe(candidate, args.platform)
     archive = package_candidate(candidate, args.platform, work)
     server = start_archive_server(archive)
@@ -347,7 +410,7 @@ def main() -> None:
     package_url = ("https://github.com/Zealot-Server/otclient/releases/download/"
                    f"v{args.new_version}/{args.new_archive.name}")
     offered_version = args.new_version
-    if args.platform == "windows":
+    if args.platform == "windows" and not args.windows_use_published_baseline:
         major, minor, patch = (int(part) for part in args.new_version.split("."))
         offered_version = f"{major}.{minor}.{patch + 1}"
     inject_update_flow(target, args.platform, package_url,

@@ -1,0 +1,115 @@
+name: Validate versioned world map and minimap
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * *'
+  pull_request:
+    paths:
+      - '.github/workflows/map-pipeline.yml'
+      - 'tools/map_pipeline/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/map-pipeline.yml'
+      - 'tools/map_pipeline/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: map-pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-map:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      ZEALOT_CLIENT_DATA: ${{ github.workspace }}/tibia
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test minimap validation
+        run: python3 -m unittest discover -s tools/map_pipeline -p 'test_*.py'
+      - name: Checkout the map editor
+        uses: actions/checkout@v4
+        with:
+          repository: opentibiabr/remeres-map-editor
+          ref: d78a2546c7211ba0de2fa563b3f0484916ebf747
+          path: rme
+      - name: Checkout matching client assets
+        uses: actions/checkout@v4
+        with:
+          repository: Zealot-Server/tibia-client
+          ref: 4afe3a904c2420e6cfa7c9017642425a89aed393
+          path: tibia
+          sparse-checkout: |
+            assets
+            package.json
+      - name: Select the published map version
+        run: |
+          set -euo pipefail
+          map_tag=$(gh release view --repo Zealot-Server/canary --json tagName --jq .tagName)
+          [[ "$map_tag" =~ ^[A-Za-z0-9._-]+$ ]]
+          echo "MAP_VERSION=$map_tag" >> "$GITHUB_ENV"
+      - name: Checkout map supporting files
+        uses: actions/checkout@v4
+        with:
+          repository: Zealot-Server/canary
+          ref: ${{ env.MAP_VERSION }}
+          path: canary
+          sparse-checkout: data-otservbr-global/world
+      - name: Install build and display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf autoconf-archive automake bison ccache gcc-14 g++-14 \
+            libasound2-dev libdbus-1-dev libegl1-mesa-dev libgl1-mesa-dev libglu1-mesa-dev \
+            libgtk-3-dev libibus-1.0-dev libltdl-dev libtool libwayland-dev libx11-dev \
+            libxext-dev libxft-dev libxi-dev libxkbcommon-dev libxmu-dev libxrandr-dev \
+            libxrender-dev libxtst-dev libxxf86vm-dev linux-libc-dev mesa-common-dev \
+            ninja-build pkg-config python3-venv xvfb xauth
+          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 100 --slave /usr/bin/g++ g++ /usr/bin/g++-14
+      - name: Set up vcpkg
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout 56bb2411609227288b70117ead2c47585ba07713
+          source "$VCPKG_ROOT/scripts/vcpkg-tool-metadata.txt"
+          gh release download "$VCPKG_TOOL_RELEASE_TAG" --repo microsoft/vcpkg-tool \
+            --pattern vcpkg-glibc --dir "$VCPKG_ROOT"
+          echo "$VCPKG_GLIBC_SHA  $VCPKG_ROOT/vcpkg-glibc" | sha512sum --check
+          mv "$VCPKG_ROOT/vcpkg-glibc" "$VCPKG_ROOT/vcpkg"
+          chmod +x "$VCPKG_ROOT/vcpkg"
+      - name: Build the editor with the export and button fixes
+        run: |
+          git -C rme apply "$GITHUB_WORKSPACE/tools/map_pipeline/rme-export.patch"
+          cmake --preset linux-release -S rme -DTOGGLE_BIN_FOLDER=ON -DOPTIONS_ENABLE_IPO=OFF
+          cmake --build rme/build/linux-release --parallel 2
+      - name: Download the published map
+        run: |
+          set -euo pipefail
+          expected=$(gh release view "$MAP_VERSION" --repo Zealot-Server/canary --json assets \
+            --jq '.assets[] | select(.name == "otservbr.otbm") | .digest')
+          [[ "$expected" =~ ^sha256:[a-f0-9]{64}$ ]]
+          gh release download "$MAP_VERSION" --repo Zealot-Server/canary --pattern otservbr.otbm \
+            --dir canary/data-otservbr-global/world --clobber
+          actual=$(sha256sum canary/data-otservbr-global/world/otservbr.otbm | cut -d ' ' -f1)
+          test "sha256:$actual" = "$expected"
+      - name: Export and verify the versioned pair
+        run: |
+          set -euo pipefail
+          rme_dir="$GITHUB_WORKSPACE/rme/build/linux-release/bin"
+          touch "$rme_dir/rme.cfg"
+          xvfb-run -a python3 tools/map_pipeline/map_pipeline.py \
+            --editor "$rme_dir/canary-map-editor" --editor-dir "$rme_dir" \
+            --map "$GITHUB_WORKSPACE/canary/data-otservbr-global/world/otservbr.otbm" \
+            --output "$GITHUB_WORKSPACE/map-bundle" --version "$MAP_VERSION"
+          python3 tools/map_pipeline/verify_map_bundle.py map-bundle --version "$MAP_VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zealot-map-${{ env.MAP_VERSION }}-${{ github.run_id }}
+          path: map-bundle/
+          if-no-files-found: error
+          retention-days: 30
